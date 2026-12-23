@@ -327,6 +327,12 @@ object ParamEq {
         return peak.coerceAtLeast(0.0).toFloat()
     }
 
+    /**
+     * Anteil des Boosts (dB), der erst nach dem Spitzenschutz dazukommt. Mit Androids Original-Code
+     * simuliert: So bleiben Spitzen bei jedem Boost unter 0 dB, ohne dass lauter Ton unnötig leiser wird.
+     */
+    fun boostMakeup(boost: Float): Float = (5.5f - 0.4f * boost).coerceAtLeast(1f)
+
     /** Verstärkung je Band für Kanal [ch]. */
     fun bandGains(s: EqState, cut: FloatArray, ch: Int, parametric: Boolean, loud: List<PFilter>): FloatArray {
         val c = centers(cut)

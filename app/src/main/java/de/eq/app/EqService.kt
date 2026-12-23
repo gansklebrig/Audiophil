@@ -28,6 +28,7 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import android.widget.Toast
 import kotlin.math.log10
+import kotlin.math.roundToInt
 
 /**
  * Hintergrund-Dienst, der die Klang-Effekte am Leben hält.
@@ -40,7 +41,7 @@ import kotlin.math.log10
  *  - Equalizer + BassBoost → Band-EQ
  *  - DynamicsProcessing (ab Android 9) → parametrischer EQ je Kanal, Hörkorrektur,
  *    Lautheitsausgleich, Nachtmodus (Kompressor), Lautstärke-Boost, Balance, Limiter
- *  - LoudnessEnhancer → Lautstärke-Boost auf älteren Geräten
+ *  - LoudnessEnhancer → Lautstärke-Boost mit Spitzenschutz
  */
 class EqService : Service() {
 
@@ -263,7 +264,8 @@ class EqService : Service() {
                 }
             }
         }
-        val loud = if (dp == null) try { LoudnessEnhancer(session) } catch (e: Exception) { null } else null
+        // Auch neben DynamicsProcessing nötig: nur er erkennt einzelne Spitzen (siehe applyBoost)
+        val loud = try { LoudnessEnhancer(session) } catch (e: Exception) { null }
 
         if (eq == null && dp == null) {
             Log.w(TAG, "Session $session: keine Effekte möglich")
@@ -356,13 +358,37 @@ class EqService : Service() {
                 it.enabled = !parametric && s.bass > 0
             }
         }
-        guard("DynamicsProcessing") { fx.dp?.let { applyDynamics(it, fx, s, parametric) } }
-        guard("LoudnessEnhancer") {
-            fx.loud?.let {
-                it.setTargetGain(s.loudness.coerceIn(0, 1500))
-                it.enabled = s.loudness > 0
-            }
+        val dpBoost = applyBoost(fx, s)
+        guard("DynamicsProcessing") { fx.dp?.let { applyDynamics(it, fx, s, parametric, dpBoost) } }
+    }
+
+    /**
+     * Lautstärke-Boost aufteilen; gibt den Anteil (dB) zurück, den DynamicsProcessing übernimmt.
+     *
+     * Der Limiter von DynamicsProcessing misst nur den Durchschnitt über ~40 ms. Bei laut gemastertem
+     * Ton (z. B. Instagram-Reels) gingen Spitzen deshalb ungebremst durch und wurden hart abgeschnitten.
+     * Der LoudnessEnhancer regelt dagegen jedes Sample und läuft in der Effektkette davor: Er bekommt den
+     * Großteil des Boosts und fängt die Spitzen ab, DynamicsProcessing gibt den Rest dazu.
+     * Leiser Ton wird in Summe weiterhin um genau den eingestellten Wert lauter.
+     */
+    private fun applyBoost(fx: Fx, s: EqState): Float {
+        val boost = s.loudness.coerceIn(0, 1500) / 100f
+        val loud = fx.loud ?: return boost
+        val rest = when {
+            fx.dp == null -> 0f                          // Android 8: alles über den LoudnessEnhancer
+            boost > 0f && s.limiter -> ParamEq.boostMakeup(boost)
+            else -> boost
         }
+        try {
+            val use = boost > 0f && (fx.dp == null || s.limiter)
+            if (use) loud.setTargetGain(((boost - rest) * 100).roundToInt())
+            loud.enabled = use
+            if (!use || loud.enabled) return rest
+        } catch (e: Exception) {
+            Log.w(TAG, "LoudnessEnhancer: Anwenden fehlgeschlagen: ${e.message}")
+            try { loud.enabled = false } catch (_: Exception) {}
+        }
+        return boost   // nicht verfügbar: ganzer Boost über DynamicsProcessing
     }
 
     private inline fun guard(what: String, block: () -> Unit) {
@@ -384,7 +410,7 @@ class EqService : Service() {
         try { fx.loud?.enabled = false } catch (_: Exception) {}
     }
 
-    private fun applyDynamics(dp: DynamicsProcessing, fx: Fx, s: EqState, parametric: Boolean) {
+    private fun applyDynamics(dp: DynamicsProcessing, fx: Fx, s: EqState, parametric: Boolean, boost: Float) {
         if (Build.VERSION.SDK_INT < 28) return
         // Bandgrenzen so legen, dass schmale Filter genau getroffen werden
         val cutoffs = if (parametric) ParamEq.alignedCutoffs(fx.cutoffs, s.filters) else fx.cutoffs
@@ -419,7 +445,7 @@ class EqService : Service() {
             dp.setMbcAllChannelsTo(mbc)
         }
 
-        // Limiter: Anschlag 1 ms, Freigabe 60 ms, Verhältnis 10:1
+        // Limiter für den Durchschnittspegel (einzelne Spitzen fängt applyBoost ab)
         dp.setLimiterAllChannelsTo(
             // Verhältnis 50:1 – praktisch eine harte Grenze (bei 10:1 kam Übersteuern noch durch)
             DynamicsProcessing.Limiter(true, s.limiter, 0, 1f, 60f, 50f, s.limiterThreshold, 0f)
@@ -430,7 +456,6 @@ class EqService : Service() {
         lastHeadroom = head
 
         // Lautstärke-Boost + Balance (+ Spielraum) als Eingangsverstärkung je Kanal
-        val boost = s.loudness / 100f
         val (left, right) = balanceDb(s.balance)
         dp.setInputGainbyChannel(0, boost + left + head)
         dp.setInputGainbyChannel(1, boost + right + head)

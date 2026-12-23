@@ -94,6 +94,9 @@ Beim ersten Update fragt Android, ob der Equalizer Apps installieren darf → er
 
 ### Lautstärke
 - **Lautstärke-Boost** bis +15 dB, auf 0,01 dB genau (Regler, −/+ mit wählbarer Schrittweite, Zahleneingabe).
+  Mit eingeschaltetem Limiter läuft er über Androids LoudnessEnhancer, der jede einzelne Spitze abfängt.
+  Der Limiter von DynamicsProcessing misst nur den Durchschnitt und ließ laut gemasterten Ton
+  (z. B. Instagram-Reels) übersteuern.
 - **Limiter** (ab Android 9): fängt Spitzen ab, damit es bei hohem Boost nicht knackt. Grenze einstellbar.
 - **Balance** links/rechts (ab Android 9).
 
